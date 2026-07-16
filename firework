@@ -1,0 +1,399 @@
+import pygame
+import random
+import math
+
+# Initialize Pygame
+pygame.init()
+
+# Get your monitor's actual resolution and launch in full-screen
+info = pygame.display.Info()
+WIDTH, HEIGHT = info.current_w, info.current_h
+screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.FULLSCREEN)
+pygame.display.set_caption("Fullscreen Fireworks Sandbox")
+clock = pygame.time.Clock()
+font = pygame.font.Font(None, 24)
+score_font = pygame.font.Font(None, 36)
+
+# Dynamic Color Wheel Position (Top-Right corner)
+WHEEL_CENTER = (WIDTH - 100, 100)
+WHEEL_RADIUS = 60
+
+# --- UI Button Layout (Top-Left corner) ---
+EXIT_RECT = pygame.Rect(20, 20, 40, 40)
+AUTO_RECT = pygame.Rect(80, 20, 110, 40)
+AUTO_COLOR_RECT = pygame.Rect(200, 20, 120, 40)
+AUTO_SIZE_RECT = pygame.Rect(330, 20, 110, 40)
+TYPE_RECT = pygame.Rect(450, 20, 130, 40)      
+AUTO_TYPE_RECT = pygame.Rect(590, 20, 120, 40) 
+
+# Global customization settings
+current_color = (255, 0, 0)
+current_size = 3
+firework_type = 1  
+score = 0          
+
+# Toggles
+auto_launch = False  
+auto_color = False
+auto_size = False
+auto_type = False  
+
+# --- GENERATE BACKGROUND STARS ---
+stars = []
+for _ in range(100):
+    sx = random.randint(0, WIDTH)
+    sy = random.randint(0, HEIGHT - 150)  # Keep them in the upper sky
+    size = random.choice([1, 2, 2, 3])    
+    twinkle_speed = random.uniform(0.05, 0.15)
+    stars.append([sx, sy, size, random.uniform(0, math.pi * 2), twinkle_speed])
+
+# Moon Properties
+MOON_POS = (350, 170)
+MOON_RADIUS = 35
+
+
+def draw_color_wheel(surface, center, radius):
+    """Draws a circular HSV color wheel."""
+    cx, cy = center
+    for x in range(cx - radius, cx + radius):
+        for y in range(cy - radius, cy + radius):
+            dx = x - cx
+            dy = y - cy
+            distance = math.sqrt(dx*dx + dy*dy)
+            
+            if distance <= radius:
+                angle = math.atan2(dy, dx)
+                if angle < 0:
+                    angle += 2 * math.pi
+                
+                hue = int((angle / (2 * math.pi)) * 360)
+                sat = distance / radius
+                
+                color = pygame.Color(0)
+                color.hsva = (hue, sat * 100, 100, 100)
+                surface.set_at((x, y), color)
+
+
+# --- PERFORMANCE OPTIMIZATION ---
+wheel_surface = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA).convert_alpha()
+draw_color_wheel(wheel_surface, WHEEL_CENTER, WHEEL_RADIUS)
+
+trail_surface = pygame.Surface((WIDTH, HEIGHT)).convert()
+trail_surface.set_alpha(35)
+BG_COLOR = (10, 10, 15)  
+trail_surface.fill(BG_COLOR)
+
+
+class Particle:
+    def __init__(self, x, y, color, size_scale):
+        self.x = x
+        self.y = y
+        self.color = color
+        
+        angle = random.uniform(0, 2 * math.pi)
+        speed = random.uniform(1, 2.5 + size_scale * 0.5) 
+        self.vx = math.cos(angle) * speed
+        self.vy = math.sin(angle) * speed
+        
+        self.radius = max(1, int(size_scale * 0.8))
+        self.alpha = 255  
+
+    def update(self):
+        self.x += self.vx
+        self.y += self.vy
+        self.vy += 0.1  
+        self.alpha -= random.uniform(3, 6)
+
+    def draw(self, surface):
+        if self.alpha > 0:
+            ratio = self.alpha / 255
+            faded_color = (
+                int(self.color[0] * ratio),
+                int(self.color[1] * ratio),
+                int(self.color[2] * ratio)
+            )
+            pygame.draw.circle(surface, faded_color, (int(self.x), int(self.y)), self.radius)
+
+
+class SubRocket:
+    def __init__(self, x, y, color, size_scale):
+        self.x = x
+        self.y = y
+        self.color = color
+        self.size_scale = size_scale
+        
+        angle = random.uniform(0, 2 * math.pi)
+        speed = random.uniform(3, 5)
+        self.vx = math.cos(angle) * speed
+        self.vy = math.sin(angle) * speed
+        
+        self.life = random.randint(20, 35)
+        self.exploded = False
+        self.sub_particles = []
+
+    def update(self):
+        if not self.exploded:
+            self.x += self.vx
+            self.y += self.vy
+            self.vx *= 0.94
+            self.vy *= 0.94
+            self.vy += 0.08
+            
+            self.life -= 1
+            if self.life <= 0:
+                self.explode()
+        else:
+            for p in self.sub_particles:
+                p.update()
+            self.sub_particles = [p for p in self.sub_particles if p.alpha > 0]
+
+    def explode(self):
+        self.exploded = True
+        num_particles = int(8 * self.size_scale)
+        for _ in range(num_particles):
+            self.sub_particles.append(Particle(self.x, self.y, self.color, self.size_scale * 0.6))
+
+    def draw(self, surface):
+        if not self.exploded:
+            pygame.draw.circle(surface, self.color, (int(self.x), int(self.y)), max(1, int(self.size_scale * 0.5)))
+        else:
+            for p in self.sub_particles:
+                p.draw(surface)
+
+
+class Firework:
+    def __init__(self, target_x, target_y, color, size_scale, f_type):
+        self.x = target_x
+        self.y = HEIGHT
+        self.target_y = target_y
+        self.color = color
+        self.size_scale = size_scale
+        self.f_type = f_type
+        
+        self.vy = random.uniform(-16, -11)
+        self.vx = (target_x - self.x) / 50
+        
+        self.exploded = False
+        self.particles = []
+        self.sub_rockets = []
+
+    def update(self):
+        if not self.exploded:
+            self.x += self.vx
+            self.y += self.vy
+            if self.vy >= 0 or self.y <= self.target_y:
+                self.explode()
+                return True  
+            else:
+                self.vy += 0.15
+        else:
+            if self.f_type == 1:
+                for p in self.particles:
+                    p.update()
+                self.particles = [p for p in self.particles if p.alpha > 0]
+            elif self.f_type == 2:
+                for sr in self.sub_rockets:
+                    sr.update()
+                self.sub_rockets = [sr for sr in self.sub_rockets if not sr.exploded or len(sr.sub_particles) > 0]
+        return False
+
+    def explode(self):
+        self.exploded = True
+        if self.f_type == 1:
+            num_particles = int(18 * self.size_scale)
+            for _ in range(num_particles):
+                self.particles.append(Particle(self.x, self.y, self.color, self.size_scale))
+        elif self.f_type == 2:
+            num_sub_rockets = int(4 + self.size_scale * 1.2)
+            for _ in range(num_sub_rockets):
+                self.sub_rockets.append(SubRocket(self.x, self.y, self.color, self.size_scale))
+
+    def draw(self, surface):
+        if not self.exploded:
+            pygame.draw.circle(surface, self.color, (int(self.x), int(self.y)), max(2, int(self.size_scale)))
+        else:
+            if self.f_type == 1:
+                for p in self.particles:
+                    p.draw(surface)
+            elif self.f_type == 2:
+                for sr in self.sub_rockets:
+                    sr.draw(surface)
+
+
+def get_spawn_settings():
+    if auto_color:
+        spawn_color = (random.randint(100, 255), random.randint(100, 255), random.randint(100, 255))
+    else:
+        spawn_color = current_color
+        
+    if auto_size:
+        spawn_size = random.randint(1, 8)
+    else:
+        spawn_size = current_size
+        
+    if auto_type:
+        spawn_type = random.choice([1, 2])
+    else:
+        spawn_type = firework_type
+        
+    return spawn_color, spawn_size, spawn_type
+
+
+# Main loop variables
+fireworks = []
+running = True
+
+while running:
+    # 1. Draw/fade the dark background sky
+    screen.blit(trail_surface, (0, 0))
+
+    # 2. Draw Twinkling Stars in background
+    for star in stars:
+        star[3] += star[4]
+        brightness = int(185 + 70 * math.sin(star[3]))
+        star_color = (brightness, brightness, brightness)
+        pygame.draw.circle(screen, star_color, (star[0], star[1]), star[2])
+
+    # 3. Draw Moon in background (Simple solid circle)
+    pygame.draw.circle(screen, (245, 243, 210), MOON_POS, MOON_RADIUS)
+
+    # Event handling
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+            
+        elif event.type == pygame.MOUSEBUTTONDOWN:
+            mx, my = pygame.mouse.get_pos()
+            
+            if event.button == 4:
+                current_size = min(10, current_size + 1)
+            elif event.button == 5:
+                current_size = max(1, current_size - 1)
+                
+            elif event.button == 1:  
+                if EXIT_RECT.collidepoint(mx, my):
+                    running = False
+                elif AUTO_RECT.collidepoint(mx, my):
+                    auto_launch = not auto_launch
+                elif AUTO_COLOR_RECT.collidepoint(mx, my):
+                    auto_color = not auto_color
+                elif AUTO_SIZE_RECT.collidepoint(mx, my):
+                    auto_size = not auto_size
+                elif TYPE_RECT.collidepoint(mx, my):
+                    if not auto_type:
+                        firework_type = 2 if firework_type == 1 else 1
+                elif AUTO_TYPE_RECT.collidepoint(mx, my):
+                    auto_type = not auto_type
+                
+                else:
+                    dx = mx - WHEEL_CENTER[0]
+                    dy = my - WHEEL_CENTER[1]
+                    distance = math.sqrt(dx*dx + dy*dy)
+                    
+                    if distance <= WHEEL_RADIUS:
+                        try:
+                            safe_x = max(0, min(mx, WIDTH - 1))
+                            safe_y = max(0, min(my, HEIGHT - 1))
+                            current_color = wheel_surface.get_at((safe_x, safe_y))[:3]
+                        except IndexError:
+                            pass
+                    else:
+                        sc, ss, st = get_spawn_settings()
+                        fireworks.append(Firework(mx, my, sc, ss, st))
+
+        elif event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                running = False
+            elif event.key == pygame.K_UP:
+                current_size = min(10, current_size + 1)
+            elif event.key == pygame.K_DOWN:
+                current_size = max(1, current_size - 1)
+
+    # Auto-launch Spawner (Capped at 4 active fireworks)
+    if auto_launch:
+        if len(fireworks) < 4:  
+            if random.random() < 0.04:
+                rx = random.randint(100, WIDTH - 100)
+                ry = random.randint(100, HEIGHT - 250)
+                sc, ss, st = get_spawn_settings()
+                fireworks.append(Firework(rx, ry, sc, ss, st))
+
+    # 4. Update and Draw Fireworks on top of background
+    for f in fireworks:
+        if f.update():
+            score += 1
+        f.draw(screen)
+
+    # Filter out dead fireworks
+    fireworks = [f for f in fireworks if not f.exploded or (f.f_type == 1 and len(f.particles) > 0) or (f.f_type == 2 and len(f.sub_rockets) > 0)]
+
+    # 5. Draw UI elements over everything else
+    screen.blit(wheel_surface, (0, 0))
+    pygame.draw.circle(screen, (255, 255, 255), WHEEL_CENTER, WHEEL_RADIUS, 2)
+    
+    preview_color = (127, 127, 127) if auto_color else current_color
+    pygame.draw.circle(screen, preview_color, (WHEEL_CENTER[0], WHEEL_CENTER[1] + WHEEL_RADIUS + 25), 12)
+    pygame.draw.circle(screen, (255, 255, 255), (WHEEL_CENTER[0], WHEEL_CENTER[1] + WHEEL_RADIUS + 25), 12, 2)
+
+    # Exit Button
+    pygame.draw.rect(screen, (220, 50, 50), EXIT_RECT, border_radius=5)
+    pygame.draw.line(screen, (255, 255, 255), (EXIT_RECT.left + 10, EXIT_RECT.top + 10), (EXIT_RECT.right - 10, EXIT_RECT.bottom - 10), 3)
+    pygame.draw.line(screen, (255, 255, 255), (EXIT_RECT.left + 10, EXIT_RECT.bottom - 10), (EXIT_RECT.right - 10, EXIT_RECT.top + 10), 3)
+
+    # Auto Spawn
+    btn_color = (46, 139, 87) if auto_launch else (100, 100, 100)
+    pygame.draw.rect(screen, btn_color, AUTO_RECT, border_radius=5)
+    lbl = font.render("AUTO SHOW", True, (255, 255, 255))
+    screen.blit(lbl, lbl.get_rect(center=AUTO_RECT.center))
+
+    # Auto Color
+    btn_color = (46, 139, 87) if auto_color else (100, 100, 100)
+    pygame.draw.rect(screen, btn_color, AUTO_COLOR_RECT, border_radius=5)
+    lbl = font.render("AUTO COLOR", True, (255, 255, 255))
+    screen.blit(lbl, lbl.get_rect(center=AUTO_COLOR_RECT.center))
+
+    # Auto Size
+    btn_color = (46, 139, 87) if auto_size else (100, 100, 100)
+    pygame.draw.rect(screen, btn_color, AUTO_SIZE_RECT, border_radius=5)
+    lbl = font.render("AUTO SIZE", True, (255, 255, 255))
+    screen.blit(lbl, lbl.get_rect(center=AUTO_SIZE_RECT.center))
+
+    # Manual Type Selector
+    if auto_type:
+        type_btn_color = (127, 127, 127)
+        type_name = "TYPE: RANDOM"
+    else:
+        type_btn_color = (138, 43, 226) if firework_type == 2 else (70, 130, 180)
+        type_name = "TYPE: CLUSTER" if firework_type == 2 else "TYPE: NORMAL"
+        
+    pygame.draw.rect(screen, type_btn_color, TYPE_RECT, border_radius=5)
+    lbl = font.render(type_name, True, (255, 255, 255))
+    screen.blit(lbl, lbl.get_rect(center=TYPE_RECT.center))
+
+    # Auto Type Button
+    btn_color = (46, 139, 87) if auto_type else (100, 100, 100)
+    pygame.draw.rect(screen, btn_color, AUTO_TYPE_RECT, border_radius=5)
+    lbl = font.render("AUTO TYPE", True, (255, 255, 255))
+    screen.blit(lbl, lbl.get_rect(center=AUTO_TYPE_RECT.center))
+
+    # HUD Texts
+    display_size = "RANDOM" if auto_size else str(current_size)
+    
+    # --- RENDER AND POSITION THE SCORE IN THE TOP RIGHT ---
+    score_lbl = score_font.render(f"Fireworks launched: {score}", True, (255, 215, 0))
+    # Align top-right of text rectangle to be slightly below the color wheel preview
+    score_rect = score_lbl.get_rect(topright=(WIDTH - 20, 220))
+    screen.blit(score_lbl, score_rect)
+    
+    text_size_info = font.render(f"Size: {display_size}   |   Active Fireworks: {len(fireworks)}", True, (200, 200, 200))
+    text_instruction_1 = font.render("Each explosion gives you +1 point Auto-launch limit is 4 active fireworks", True, (150, 150, 150))
+    text_instruction_2 = font.render("left click to launch the firework and scroll up and down to control the size", True, (150, 150, 150))
+    
+    screen.blit(text_size_info, (20, 80))  # Shifted up slightly to fill the space left by the old score position
+    screen.blit(text_instruction_1, (20, HEIGHT - 70))
+    screen.blit(text_instruction_2, (20, HEIGHT - 40))
+
+    pygame.display.flip()
+    clock.tick(60)
+
+pygame.quit()
